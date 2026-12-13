@@ -1,0 +1,309 @@
+definitions:
+  services:
+    docker-with-large-memory:
+      memory: 5120
+      type: docker
+  steps:
+    - step: &deploy-dev-api
+        name: Deploy to DEV API via SSM
+        oidc: true
+        image: amazonlinux:2
+        script:
+          - set -euxo pipefail
+          - yum install -y unzip curl jq
+          - curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          - unzip -q awscliv2.zip
+          - ./aws/install
+
+          - |
+            aws sts assume-role-with-web-identity \
+              --role-arn "${ROLE_ARN}" \
+              --role-session-name "${DEV_SESSION_NAME}" \
+              --web-identity-token "$BITBUCKET_STEP_OIDC_TOKEN" \
+              --query 'Credentials' \
+              --output json > creds.json
+
+            export AWS_ACCESS_KEY_ID=$(jq -r '.AccessKeyId' creds.json)
+            export AWS_SECRET_ACCESS_KEY=$(jq -r '.SecretAccessKey' creds.json)
+            export AWS_SESSION_TOKEN=$(jq -r '.SessionToken' creds.json)
+
+          - |
+            COMMAND_ID=$(aws ssm send-command \
+              --instance-ids "${DEV_INSTANCE_ID}" \
+              --document-name "AWS-RunShellScript" \
+              --comment "Bitbucket deployment to DEV" \
+              --parameters 'commands=["runuser -l deployment_usr -c '\''cd /home/deployment_usr/development && git pull origin development && npm ci && npm run build && npm run migration:run && npm run seed && pm2 restart 2'\''"]' \
+              --region "${AWS_REGION}" \
+              --query "Command.CommandId" \
+              --output text)
+
+
+
+            if aws ssm wait command-executed \
+              --command-id "${COMMAND_ID}" \
+              --instance-id "${DEV_INSTANCE_ID}" \
+              --region "${AWS_REGION}"; then
+              WAIT_STATUS=0
+            else
+              WAIT_STATUS=$?
+            fi
+
+            RESULT=$(aws ssm get-command-invocation \
+              --command-id "${COMMAND_ID}" \
+              --instance-id "${DEV_INSTANCE_ID}" \
+              --region "${AWS_REGION}" \
+              --output json)
+            STATUS=$(echo "$RESULT" | jq -r '.Status')
+            OUTPUT=$(echo "$RESULT" | jq -r '.StandardOutputContent')
+            ERROR=$(echo "$RESULT" | jq -r '.StandardErrorContent')
+
+            echo "SSM Command Status: ${STATUS}"
+            echo "$OUTPUT"
+            echo "$ERROR"
+
+            if [ "${WAIT_STATUS}" -ne 0 ] || [ "${STATUS}" != "Success" ]; then
+              echo "Deployment failed or the SSM waiter timed out (waiter exit code: ${WAIT_STATUS})"
+              exit 1
+            fi
+
+    - step: &deploy-uat-api
+        name: Deploy to UAT API via SSM
+        oidc: true
+        image: amazonlinux:2
+        script:
+          - set -euxo pipefail
+          - yum install -y unzip curl jq
+          - curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          - unzip -q awscliv2.zip
+          - ./aws/install
+
+          - |
+            aws sts assume-role-with-web-identity \
+              --role-arn "${ROLE_ARN}" \
+              --role-session-name "${UAT_SESSION_NAME}" \
+              --web-identity-token "$BITBUCKET_STEP_OIDC_TOKEN" \
+              --query 'Credentials' \
+              --output json > creds.json
+
+            export AWS_ACCESS_KEY_ID=$(jq -r '.AccessKeyId' creds.json)
+            export AWS_SECRET_ACCESS_KEY=$(jq -r '.SecretAccessKey' creds.json)
+            export AWS_SESSION_TOKEN=$(jq -r '.SessionToken' creds.json)
+
+          - |
+            COMMAND_ID=$(aws ssm send-command \
+              --instance-ids "${UAT_INSTANCE_ID}" \
+              --document-name "AWS-RunShellScript" \
+              --comment "Bitbucket deployment to UAT" \
+              --parameters 'commands=["runuser -l deployment_usr -c '\''cd /home/deployment_usr/uat && git pull origin uat && npm install && npm run build && pm2 restart 1'\''"]' \
+              --region "${AWS_REGION}" \
+              --query "Command.CommandId" \
+              --output text)
+
+
+
+            if aws ssm wait command-executed \
+              --command-id "${COMMAND_ID}" \
+              --instance-id "${UAT_INSTANCE_ID}" \
+              --region "${AWS_REGION}"; then
+              WAIT_STATUS=0
+            else
+              WAIT_STATUS=$?
+            fi
+
+            RESULT=$(aws ssm get-command-invocation \
+              --command-id "${COMMAND_ID}" \
+              --instance-id "${UAT_INSTANCE_ID}" \
+              --region "${AWS_REGION}" \
+              --output json)
+            STATUS=$(echo "$RESULT" | jq -r '.Status')
+            OUTPUT=$(echo "$RESULT" | jq -r '.StandardOutputContent')
+            ERROR=$(echo "$RESULT" | jq -r '.StandardErrorContent')
+
+            echo "SSM Command Status: ${STATUS}"
+            echo "$OUTPUT"
+            echo "$ERROR"
+
+            if [ "${WAIT_STATUS}" -ne 0 ] || [ "${STATUS}" != "Success" ]; then
+              echo "Deployment failed or the SSM waiter timed out (waiter exit code: ${WAIT_STATUS})"
+              exit 1
+            fi
+
+    - step: &deploy-demo-api
+        name: Deploy to DEMO API via SSM
+        oidc: true
+        image: amazonlinux:2
+        script:
+          - set -euxo pipefail
+          - yum install -y unzip curl jq
+          - curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+          - unzip -q awscliv2.zip
+          - ./aws/install
+
+          - |
+            aws sts assume-role-with-web-identity \
+              --role-arn "${ROLE_ARN}" \
+              --role-session-name "${DEMO_SESSION_NAME}" \
+              --web-identity-token "$BITBUCKET_STEP_OIDC_TOKEN" \
+              --query 'Credentials' \
+              --output json > creds.json
+
+            export AWS_ACCESS_KEY_ID=$(jq -r '.AccessKeyId' creds.json)
+            export AWS_SECRET_ACCESS_KEY=$(jq -r '.SecretAccessKey' creds.json)
+            export AWS_SESSION_TOKEN=$(jq -r '.SessionToken' creds.json)
+
+          - |
+            COMMAND_ID=$(aws ssm send-command \
+              --instance-ids "${DEMO_INSTANCE_ID}" \
+              --document-name "AWS-RunShellScript" \
+              --comment "Bitbucket deployment to DEMO" \
+              --parameters 'commands=["runuser -l deployment_usr -c '\''cd /home/deployment_usr/demo && git pull origin temp/demo && npm install && npm run build && npm run migration:run && npm run seed && pm2 restart 0'\''"]' \
+              --region "${AWS_REGION}" \
+              --query "Command.CommandId" \
+              --output text)
+
+
+
+            if aws ssm wait command-executed \
+              --command-id "${COMMAND_ID}" \
+              --instance-id "${DEMO_INSTANCE_ID}" \
+              --region "${AWS_REGION}"; then
+              WAIT_STATUS=0
+            else
+              WAIT_STATUS=$?
+            fi
+
+            RESULT=$(aws ssm get-command-invocation \
+              --command-id "${COMMAND_ID}" \
+              --instance-id "${DEMO_INSTANCE_ID}" \
+              --region "${AWS_REGION}" \
+              --output json)
+            STATUS=$(echo "$RESULT" | jq -r '.Status')
+            OUTPUT=$(echo "$RESULT" | jq -r '.StandardOutputContent')
+            ERROR=$(echo "$RESULT" | jq -r '.StandardErrorContent')
+
+            echo "SSM Command Status: ${STATUS}"
+            echo "$OUTPUT"
+            echo "$ERROR"
+
+            if [ "${WAIT_STATUS}" -ne 0 ] || [ "${STATUS}" != "Success" ]; then
+              echo "Deployment failed or the SSM waiter timed out (waiter exit code: ${WAIT_STATUS})"
+              exit 1
+            fi
+
+    - step: &Build-push-prod
+        name: Build and Push Docker Image
+        oidc: true
+        image: docker:20.10.16
+        caches:
+          - docker
+        services:
+          - docker-with-large-memory
+        size: 2x
+        script:
+          - apk add --no-cache python3 py3-pip curl
+          - pip install awscli
+          - export AWS_WEB_IDENTITY_TOKEN_FILE=$(pwd)/web-identity-token
+          - echo $BITBUCKET_STEP_OIDC_TOKEN > $AWS_WEB_IDENTITY_TOKEN_FILE
+          - aws configure set web_identity_token_file $AWS_WEB_IDENTITY_TOKEN_FILE
+          - aws configure set role_arn $ROLE_ARN
+          - aws sts get-caller-identity
+          - aws ecr get-login-password --region $AWS_REGION | docker login --username AWS --password-stdin $ECR_URI
+          - docker build -t $ECR_URI:$BITBUCKET_COMMIT .
+          - docker tag $ECR_URI:$BITBUCKET_COMMIT $ECR_URI:latest
+          - docker push $ECR_URI:latest
+
+    - step: &Deploy-to-ECS-prod
+        name: Deploy to ECS
+        oidc: true
+        image: amazon/aws-cli
+        script:
+          - export AWS_WEB_IDENTITY_TOKEN_FILE=$(pwd)/web-identity-token
+          - echo $BITBUCKET_STEP_OIDC_TOKEN > $AWS_WEB_IDENTITY_TOKEN_FILE
+          - aws configure set web_identity_token_file $AWS_WEB_IDENTITY_TOKEN_FILE
+          - aws configure set role_arn $ROLE_ARN
+          - aws configure set region $AWS_REGION
+          - aws sts get-caller-identity
+          - |
+            aws ecs update-service \
+              --cluster $ECS_CLUSTER_NAME \
+              --service $ECS_SERVICE_NAME \
+              --force-new-deployment
+
+    - step: &synk-scan
+        name: Security Scan with Snyk
+        image: snyk/snyk:node
+        size: 2x
+        caches:
+          - node
+        script:
+          - |
+            set +e
+            set -x
+            pwd
+            ls -la
+
+            : "${PROJECT_KEY:?PROJECT_KEY must be configured}"
+            REPORT_JSON="${PROJECT_KEY}-backend-synk-report.json"
+            REPORT_HTML="${PROJECT_KEY}-backend-synk-report.html"
+
+            snyk test --all-projects --severity-threshold=high --json-file-output="$REPORT_JSON"
+            snky_exit_code=$?
+
+            if [ "$snky_exit_code" -eq 1 ]; then
+              echo "High-sev vulnerabilities found – generating report"
+              npx snyk-to-html -i "$REPORT_JSON" -o "$REPORT_HTML"
+              exit 1
+            elif [ "$snky_exit_code" -eq 0 ]; then
+              echo "No high-sev vulnerabilities"
+              echo "<h1>Clean Scan: No high-severity vulnerabilities</h1>" > "$REPORT_HTML"
+            else
+              echo "Snyk CLI error (exit code: $snky_exit_code)"
+              echo "<h1>Snyk CLI failed (exit code $snky_exit_code)</h1>" > "$REPORT_HTML"
+            fi
+
+            ls -la "$REPORT_HTML"
+
+        artifacts:
+          - "*-backend-synk-report.html"
+
+    - step: &sonar-scan
+        name: SonarQube analysis
+        image: sonarsource/sonar-scanner-cli:latest
+        script:
+          - set -x
+          - sonar-scanner -Dsonar.projectKey=${PROJECT_KEY} -Dsonar.projectName=${PROJECT_KEY} -Dsonar.host.url=${SONAR_HOST_URL} -Dsonar.token=${SONAR_TOKEN} -Dsonar.sources=. -Dsonar.exclusions=**/node_modules/**,**/dist/**,**/*.test.js
+        artifacts:
+          - .scannerwork/report-task.txt
+
+    - step: &quality-gate
+        name: Quality Gate
+        script:
+          - mkdir -p .bitbucket/pipelines/generated/pipeline/pipes/sonarsource/sonarqube-scan
+          - cp ./.scannerwork/report-task.txt /opt/atlassian/pipelines/agent/build/.bitbucket/pipelines/generated/pipeline/pipes/sonarsource/sonarqube-scan
+          - find . -name report-task.txt
+          - pipe: sonarsource/sonarqube-quality-gate:1.1.0
+            variables:
+              SONAR_HOST_URL: $SONAR_HOST_URL
+              SONAR_TOKEN: $SONAR_TOKEN
+
+pipelines:
+  branches:
+    development:
+      - step: *sonar-scan
+      - step: *quality-gate
+      - step: *synk-scan
+      - step: *deploy-dev-api
+    uat:
+      - step: *synk-scan
+      - step: *deploy-uat-api
+    'fix/synk-vulnerability-v2':
+      - step: *synk-scan
+    'temp/demo':
+      - step: *synk-scan
+      - step: *deploy-demo-api
+    prod:
+      - step: *sonar-scan
+      - step: *quality-gate
+      - step: *synk-scan
+      - step: *Build-push-prod
+      - step: *Deploy-to-ECS-prod
